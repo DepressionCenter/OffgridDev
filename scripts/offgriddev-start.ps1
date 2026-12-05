@@ -622,7 +622,42 @@ foreach ($Role in @("chat", "edit", "apply", "rerank", "autocomplete")) {
     $ContinueConfigLines += "      - $Role"
 }
 
-$ContinueConfigLines | Set-Content -Path $ContinueConfig -Encoding utf8
+$ContinueTemp = Join-Path $ContinueDir (".offgriddev-" + [guid]::NewGuid().ToString("N") + ".tmp")
+try {
+    $ContinueConfigLines | Set-Content -LiteralPath $ContinueTemp -Encoding utf8
+    $LegacyConfig = Join-Path $ContinueDir "config.json"
+    $ExistingProfile = $false
+    foreach ($ProfilePath in @($ContinueConfig, $LegacyConfig)) {
+        $ProfileItem = Get-Item -LiteralPath $ProfilePath -Force -ErrorAction SilentlyContinue
+        if ($ProfileItem) {
+            if (-not (Test-Path -LiteralPath $ProfilePath -PathType Leaf)) {
+                Fail "Expected a Continue configuration file at $ProfilePath. Move the invalid path aside and retry."
+            }
+            $ExistingProfile = $true
+        }
+    }
+    if (-not $ExistingProfile) {
+        try {
+            [IO.File]::Move($ContinueTemp, $ContinueConfig)
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $ContinueConfig -PathType Leaf)) { throw }
+            $ExistingProfile = $true
+        }
+    }
+    if ($ExistingProfile) {
+        $ContinueConfig = Join-Path $ContinueDir "offgriddev.config.yaml"
+        $ExistingOutput = Get-Item -LiteralPath $ContinueConfig -Force -ErrorAction SilentlyContinue
+        if ($ExistingOutput -and ($ExistingOutput.PSIsContainer -or ($ExistingOutput.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            Fail "Cannot write generated Continue settings to $ContinueConfig."
+        }
+        Move-Item -LiteralPath $ContinueTemp -Destination $ContinueConfig -Force
+        Write-Host "Keeping existing Continue configuration. See the VS Code integration guide to opt in to the generated models."
+    }
+} finally {
+    if (Test-Path -LiteralPath $ContinueTemp) {
+        Remove-Item -LiteralPath $ContinueTemp
+    }
+}
 
 Write-Host "Continue config written to:"
 Write-Host $ContinueConfig
