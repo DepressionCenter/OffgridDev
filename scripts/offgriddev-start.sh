@@ -399,6 +399,28 @@ fi
 NON_TOOL_MODEL_IDS=(deepseek-coder:small-coding deepseek-coder:medium-coding deepseek-coder:xlarge-coding gemma3:small-general gemma3:medium-general phi4:small-reasoning phi4:large-reasoning moondream:small-vision qwen25vl:medium-vision)
 NON_TOOL_MODEL_NAMES=("DeepSeek Coder 1.3B" "DeepSeek Coder 6.7B" "DeepSeek Coder 33B" "Gemma 3 1B" "Gemma 3 4B" "Phi4 Mini Reasoning 3.8B" "Phi4 Reasoning 14B" "Moondream 1.8B" "Qwen 2.5 VL 7B")
 
+# The update endpoint replaces saved settings. Only change a complete, writable record;
+# without jq the optional update is left for the user to make in the UI.
+update_existing_webui_model() {
+  local model_id="$1" saved payload status
+  command -v jq >/dev/null 2>&1 || return 1
+  saved="$(curl "${curl_options[@]}" --fail "http://localhost:3000/api/v1/models/model?id=$model_id" \
+    -H "Authorization: Bearer $webui_token")" || return 1
+  payload="$(printf '%s' "$saved" | jq -ce --arg id "$model_id" '
+    select(.id == $id and .write_access == true and (.name | type == "string")
+      and (.is_active | type == "boolean") and (.meta | type == "object")
+      and (.params | type == "object") and has("base_model_id") and (.access_grants | type == "array"))
+    | if .params.function_calling == "legacy" then "unchanged"
+      else {id, name, base_model_id, is_active, meta, params, access_grants}
+        | .params.function_calling = "legacy" end
+  ')" || return 1
+  [ "$payload" != '"unchanged"' ] || return 0
+  status="$(curl "${curl_options[@]}" -o /dev/null -w '%{http_code}' -X POST http://localhost:3000/api/v1/models/model/update \
+    -H "Content-Type: application/json" -H "Authorization: Bearer $webui_token" -d "$payload")" || return 1
+  [[ "$status" == 2?? ]]
+}
+
+WEBUI_FAILED_MODELS=()
 configure_webui_models() {
   local -a curl_options=(--silent --connect-timeout 2 --max-time 5)
   local signin_response webui_token model_id model_name model_payload create_response http_code i
@@ -424,16 +446,18 @@ configure_webui_models() {
         # Open WebUI also uses 401 for duplicate IDs. Require the duplicate detail before updating.
         [[ "${create_response%$'\n'*}" =~ $duplicate_response ]] || return 1
         ;;
-      *) return 1 ;;
+      403|5??) return 1 ;;
+      *) WEBUI_FAILED_MODELS+=("$model_id"); continue ;;
     esac
-    http_code="$(curl "${curl_options[@]}" -o /dev/null -w '%{http_code}' -X POST http://localhost:3000/api/v1/models/model/update \
-      -H "Content-Type: application/json" -H "Authorization: Bearer $webui_token" -d "$model_payload")" || return 1
-    [[ "$http_code" == 2?? ]] || return 1
+    if ! update_existing_webui_model "$model_id"; then
+      WEBUI_FAILED_MODELS+=("$model_id")
+    fi
   done
+  [ "${#WEBUI_FAILED_MODELS[@]}" -eq 0 ]
 }
 
 if ! configure_webui_models; then
-  echo "WARNING: Could not finish setting up model tool compatibility in Open WebUI. Set Function Calling to Legacy manually." >&2
+  echo "WARNING: Could not finish setting up model tool compatibility in Open WebUI. Check Function Calling manually.${WEBUI_FAILED_MODELS[*]:+ Affected models: ${WEBUI_FAILED_MODELS[*]}}" >&2
   echo "https://github.com/DepressionCenter/OffgridDev/blob/main/docs/troubleshooting.md#tools-errors-on-deepseek-coder--gemma-3" >&2
 fi
 

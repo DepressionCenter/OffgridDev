@@ -59,13 +59,35 @@ case "$endpoint" in
   /api/v1/auths/signin)
     body='{"token":"synthetic-test-token"}'
     ;;
+  /api/v1/models/model\?id=*)
+    model="${endpoint##*=}"
+    printf 'read %s\n' "$model" >> "$WEBUI_CALLS"
+    case "$WEBUI_SCENARIO" in
+      read-fails) exit 22 ;;
+      malformed) body='{"id":"wrong"}' ;;
+      *)
+        mode=native
+        if [ "$WEBUI_SCENARIO" = already-legacy ]; then mode=legacy; fi
+        body="{\"id\":\"$model\",\"name\":\"Custom name\",\"base_model_id\":null,\"is_active\":false,\"meta\":{\"tags\":[\"local\"]},\"params\":{\"temperature\":0.33,\"function_calling\":\"$mode\"},\"write_access\":true,\"access_grants\":[]}"
+        ;;
+    esac
+    if [ "$WEBUI_SCENARIO" = read-only ]; then
+      body="$(jq -c '.write_access = false | .params = {}' <<< "$body")"
+    fi
+    ;;
   /api/v1/models/create|/api/v1/models/model/update)
     model="${payload#*:\"}"
     model="${model%%\"*}"
     printf '%s %s\n' "${endpoint##*/}" "$model" >> "$WEBUI_CALLS"
+    if [[ "$endpoint" == */update ]]; then
+      if [ "$WEBUI_SCENARIO" = update-rejected ]; then status=422; fi
+      jq -e '.name == "Custom name" and .is_active == false and .base_model_id == null
+        and .params == {"temperature":0.33,"function_calling":"legacy"} and .meta.tags == ["local"]
+        and .access_grants == []' <<< "$payload" > /dev/null || exit 65
+    fi
     if [[ "$endpoint" == */create && "$model" == deepseek-coder:small-coding ]]; then
       case "$WEBUI_SCENARIO" in
-        duplicate)
+        duplicate|already-legacy|read-fails|malformed|read-only|update-rejected)
           status=401
           body='{ "detail": "Uh-oh! This model id is already registered. Please choose another model id string." }'
           ;;
@@ -75,6 +97,7 @@ case "$endpoint" in
           status=401
           body='{"detail":"Not authenticated"}'
           ;;
+        reject-first) status=422 ;;
         timeout) exit 28 ;;
         unavailable) status=503 ;;
       esac
@@ -105,15 +128,31 @@ run_launcher success
 grep -qx 'create qwen25vl:medium-vision' "$fixture/calls"
 test ! -s "$fixture/stderr"
 
-printf '%s\n' 'create deepseek-coder:small-coding' 'update deepseek-coder:small-coding' \
+printf '%s\n' 'create deepseek-coder:small-coding' 'read deepseek-coder:small-coding' 'update deepseek-coder:small-coding' \
   'create deepseek-coder:medium-coding' > "$fixture/expected-requests"
 for scenario in duplicate legacy-400 legacy-409; do
   run_launcher "$scenario"
-  head -n 3 "$fixture/calls" > "$fixture/first-requests"
+  head -n 4 "$fixture/calls" > "$fixture/first-requests"
   diff -u "$fixture/expected-requests" "$fixture/first-requests"
   grep -qx 'create qwen25vl:medium-vision' "$fixture/calls"
   test ! -s "$fixture/stderr"
 done
+
+run_launcher already-legacy
+! grep -q '^update ' "$fixture/calls" || exit 1
+test ! -s "$fixture/stderr"
+
+for scenario in reject-first read-fails malformed read-only; do
+  run_launcher "$scenario"
+  ! grep -q '^update ' "$fixture/calls" || exit 1
+  grep -qx 'create qwen25vl:medium-vision' "$fixture/calls"
+  test "$(grep -c '^WARNING: .*Affected models: deepseek-coder:small-coding' "$fixture/stderr")" -eq 1
+done
+
+run_launcher update-rejected
+grep -qx 'update deepseek-coder:small-coding' "$fixture/calls"
+grep -qx 'create qwen25vl:medium-vision' "$fixture/calls"
+grep -q '^WARNING: .*Affected models: deepseek-coder:small-coding' "$fixture/stderr"
 
 for scenario in unauthorized timeout unavailable; do
   run_launcher "$scenario"
