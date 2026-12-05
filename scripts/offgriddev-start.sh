@@ -41,7 +41,7 @@ echo "=== OffgridDev ==="
 echo "Root: $ROOT"
 
 # Read model settings without executing them or rewriting the user's file.
-if [ ! -r "$CONFIG" ]; then
+if [ ! -f "$CONFIG" ] || [ ! -r "$CONFIG" ]; then
   echo "ERROR: Cannot read model settings from $CONFIG." >&2
   exit 1
 fi
@@ -57,6 +57,10 @@ while IFS= read -r LINE || [ -n "$LINE" ]; do
   fi
   if ! [[ "$LINE" =~ $SETTING_PATTERN ]]; then
     echo "ERROR: Invalid model setting at $CONFIG:$LINE_NUMBER. Use ENABLE_NAME=0 or ENABLE_NAME=1." >&2
+    exit 1
+  fi
+  if ! grep -Fxq -- "${BASH_REMATCH[1]}" "$ROOT/config/supported-model-settings.txt"; then
+    echo "ERROR: Unknown model setting ${BASH_REMATCH[1]} at $CONFIG:$LINE_NUMBER." >&2
     exit 1
   fi
   printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
