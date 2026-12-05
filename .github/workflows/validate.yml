@@ -31,15 +31,30 @@ jobs:
       - name: Check Bash syntax
         shell: bash
         run: |
-          for file in scripts/*.sh; do
+          for file in scripts/offgriddev-start.sh scripts/offgriddev-stop.sh; do
             bash -n "$file"
           done
 
+      - name: Check Docker Compose configuration
+        run: |
+          docker compose -f docker/docker-compose.yml config --quiet
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.gpu.yml config --quiet
+
+  windows-launchers:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Check PowerShell syntax
-        shell: pwsh
+        shell: powershell
         run: |
           $failed = $false
-          foreach ($file in Get-ChildItem scripts/*.ps1) {
+          foreach ($path in 'scripts/offgriddev-start.ps1', 'scripts/offgriddev-stop.ps1') {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing launcher: $path" }
+            $file = Get-Item -LiteralPath $path
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile(
@@ -51,8 +66,3 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
-
-      - name: Check Docker Compose configuration
-        run: |
-          docker compose -f docker/docker-compose.yml config --quiet
-          docker compose -f docker/docker-compose.yml -f docker/docker-compose.gpu.yml config --quiet
