@@ -263,7 +263,7 @@ pull() {
     fi
     return 0
   fi
-  if docker exec -it offgriddev-ollama ollama pull "$model"; then
+  if docker exec offgriddev-ollama ollama pull "$model"; then
     local final_tag="$model"
     if [ -n "$alias" ]; then
       # Renaming the Ollama tag itself (not an Open WebUI-only rename) is the only
@@ -271,11 +271,11 @@ pull() {
       # which read Ollama's /api/tags verbatim. `ollama cp` shares blobs (zero extra
       # disk); the `ollama rm` of the raw tag below is safe/refcounted - it only drops
       # the tag, never a blob the new alias still references.
-      if ! docker exec -it offgriddev-ollama ollama cp "$model" "$alias"; then
+      if ! docker exec offgriddev-ollama ollama cp "$model" "$alias"; then
         # `ollama cp` fails if the alias already exists - expected on a repeat run of
         # this script, not a real error. Confirm the alias is actually there before
         # treating this as success rather than assuming every cp failure is harmless.
-        if ! docker exec -it offgriddev-ollama ollama show "$alias" >/dev/null 2>&1; then
+        if ! docker exec offgriddev-ollama ollama show "$alias" >/dev/null 2>&1; then
           echo ""
           echo "WARNING: Failed to pull ${label} (${model}). Skipping it and continuing with the remaining models."
           echo "  ollama cp ${model} -> ${alias} failed and ${alias} does not already exist"
@@ -286,7 +286,7 @@ pull() {
           return 0
         fi
       fi
-      docker exec -it offgriddev-ollama ollama rm "$model" >/dev/null 2>&1
+      docker exec offgriddev-ollama ollama rm "$model" >/dev/null 2>&1
       final_tag="$alias"
     fi
     if [ "$is_chat_model" = "1" ]; then
@@ -460,20 +460,55 @@ trap 'rm -f -- "$CONTINUE_TEMP"' EXIT
   done
 } > "$CONTINUE_TEMP"
 
-# Publish the complete file without replacing a config created by another run.
-if [ ! -e "$CONTINUE_CONFIG" ] && [ ! -L "$CONTINUE_CONFIG" ] && ln -n "$CONTINUE_TEMP" "$CONTINUE_CONFIG" 2>/dev/null; then
-  rm -f -- "$CONTINUE_TEMP"
-elif [ -e "$CONTINUE_CONFIG" ] || [ -L "$CONTINUE_CONFIG" ]; then
+# Preserve either supported profile, including one installed by another process during startup.
+LEGACY_CONFIG="$CONTINUE_DIR/config.json"
+keep_existing=false
+for profile in "$CONTINUE_CONFIG" "$LEGACY_CONFIG"; do
+  if { [ -e "$profile" ] || [ -L "$profile" ]; } && [ ! -f "$profile" ]; then
+    echo "ERROR: Expected a Continue configuration file at $profile. Move the invalid path aside and retry." >&2
+    exit 1
+  fi
+  if [ -f "$profile" ]; then keep_existing=true; fi
+done
+
+if [ "$keep_existing" = false ]; then
+  # noclobber creates a regular file exclusively even on volumes without hard links.
+  if (
+    set -C
+    umask 077
+    exec 3> "$CONTINUE_CONFIG" || exit 1
+    # Only unlink the file opened by this process if copying is interrupted or fails.
+    remove_partial_profile() {
+      local opened_inode current_inode unused
+      # macOS exposes the open file's inode under a different /dev/fd device number.
+      read -r opened_inode unused < <(ls -diL /dev/fd/3) || return
+      read -r current_inode unused < <(ls -di "$CONTINUE_CONFIG") || return
+      if [ "$opened_inode" = "$current_inode" ]; then rm -f -- "$CONTINUE_CONFIG"; fi
+    }
+    trap remove_partial_profile EXIT
+    trap 'exit 2' HUP INT TERM
+    cat "$CONTINUE_TEMP" >&3 || exit 2
+    trap - EXIT
+  ); then
+    echo "Created the initial Continue profile."
+  else
+    copy_status=$?
+    if [ "$copy_status" -ne 1 ] || [ ! -f "$CONTINUE_CONFIG" ]; then
+      echo "ERROR: Cannot create $CONTINUE_CONFIG. Check the path and available space." >&2
+      exit 1
+    fi
+    keep_existing=true  # Another process created the primary profile first.
+  fi
+fi
+
+if [ "$keep_existing" = true ]; then
   CONTINUE_CONFIG="$CONTINUE_DIR/offgriddev.config.yaml"
   if [ -L "$CONTINUE_CONFIG" ] || { [ -e "$CONTINUE_CONFIG" ] && [ ! -f "$CONTINUE_CONFIG" ]; }; then
     echo "ERROR: Cannot write generated Continue settings to $CONTINUE_CONFIG." >&2
     exit 1
   fi
   mv -f -- "$CONTINUE_TEMP" "$CONTINUE_CONFIG"
-  echo "Keeping existing Continue configuration. Copy the model entries you want from the generated file into your config.yaml."
-else
-  echo "ERROR: Cannot create $CONTINUE_CONFIG." >&2
-  exit 1
+  echo "Kept your existing Continue profile. See the VS Code integration guide to opt in to the generated models."
 fi
 
 echo "Continue config written to:"

@@ -42,9 +42,7 @@ C:\OffgridDev
 ```
 
 ### macOS / Linux
-```
-~/offgriddev
-```
+Clone the repository or extract the ZIP to `~/offgriddev`. Run the commands below from that directory.
 
 ## Starting OffgridDev
 
@@ -62,6 +60,8 @@ without changing your system-wide policy.)
 ./scripts/offgriddev-start.sh
 ```
 
+If you extracted a ZIP, run `bash scripts/offgriddev-start.sh` to start without relying on executable permissions.
+
 ## Stopping
 
 ### Windows
@@ -73,6 +73,8 @@ powershell -ExecutionPolicy Bypass -File scripts\offgriddev-stop.ps1
 ```
 ./scripts/offgriddev-stop.sh
 ```
+
+If you extracted a ZIP, run `bash scripts/offgriddev-stop.sh` to stop without relying on executable permissions.
 
 ## Web Interface
 
@@ -158,10 +160,13 @@ C:\Users\<you>\.continue\config.yaml     (Windows)
 ~/.continue/config.yaml                  (macOS/Linux)
 ```
 
-If `config.yaml` exists, the launcher preserves it and writes
+If `config.yaml` or the legacy `config.json` exists, the launcher preserves it and writes
 `offgriddev.config.yaml` in the same directory. To use the generated models,
 copy the model entries you want into the `models:` section of your existing
-`config.yaml`. Subsequent runs refresh `offgriddev.config.yaml`.
+`config.yaml`. If you use a JSON profile, keep using it as-is or migrate your
+settings to YAML before adding the generated model entries. Creating a primary
+`config.yaml` makes Continue select it ahead of the JSON profile. Subsequent
+runs refresh only `offgriddev.config.yaml` when a primary profile exists.
 
 One named entry is generated per model that pulled successfully this run — friendly name, alias tag, and a
 task-appropriate role set (coding models get the full `chat`/`edit`/`apply`/`autocomplete`/`rerank` set;

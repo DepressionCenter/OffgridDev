@@ -43,11 +43,8 @@ $script:ScriptCompletedNormally = $false
 $script:ExpectedExit = $false
 
 function Fail($msg) {
-    Write-Host ""
-    Write-Error $msg
-    Write-Host ""
-    Read-Host "Press Enter to exit"
     $script:ExpectedExit = $true
+    [Console]::Error.WriteLine("ERROR: $msg")
     exit 1
 }
 
@@ -249,7 +246,13 @@ if ($VramMb -gt 0) {
 }
 
 & $Docker compose @ComposeArgs pull
+if ($LASTEXITCODE -ne 0) {
+    Fail "Docker Compose could not download the images (exit code $LASTEXITCODE). Check Docker's output and try again."
+}
 & $Docker compose @ComposeArgs up -d
+if ($LASTEXITCODE -ne 0) {
+    Fail "Docker Compose could not start OffgridDev (exit code $LASTEXITCODE). Check Docker's output and try again."
+}
 
 # --------------------------------------------------
 # Verify the GPU override actually got used, not just requested
@@ -324,7 +327,7 @@ function Pull-Model($model, $label, [bool]$IsChatModel = $true, [string]$Alias =
         return
     }
     try {
-        & $Docker exec -it offgriddev-ollama ollama pull $model
+        & $Docker exec offgriddev-ollama ollama pull $model
         if ($LASTEXITCODE -ne 0) {
             throw "ollama pull exited with code $LASTEXITCODE"
         }
@@ -336,18 +339,18 @@ function Pull-Model($model, $label, [bool]$IsChatModel = $true, [string]$Alias =
             # which read Ollama's /api/tags verbatim. `ollama cp` shares blobs (zero extra
             # disk); the `ollama rm` of the raw tag below is safe/refcounted - it only drops
             # the tag, never a blob the new alias still references.
-            & $Docker exec -it offgriddev-ollama ollama cp $model $Alias
+            & $Docker exec offgriddev-ollama ollama cp $model $Alias
             if ($LASTEXITCODE -ne 0) {
                 # `ollama cp` fails if the alias already exists - expected on a repeat run
                 # of this script, not a real error. Confirm the alias is actually there
                 # before treating this as success rather than assuming every cp failure is
                 # the harmless idempotent case.
-                & $Docker exec -it offgriddev-ollama ollama show $Alias *> $null
+                & $Docker exec offgriddev-ollama ollama show $Alias *> $null
                 if ($LASTEXITCODE -ne 0) {
                     throw "ollama cp $model -> $Alias failed and $Alias does not already exist"
                 }
             }
-            & $Docker exec -it offgriddev-ollama ollama rm $model *> $null
+            & $Docker exec offgriddev-ollama ollama rm $model *> $null
             $FinalTag = $Alias
         }
 
@@ -622,18 +625,33 @@ foreach ($Role in @("chat", "edit", "apply", "rerank", "autocomplete")) {
 $ContinueTemp = Join-Path $ContinueDir (".offgriddev-" + [guid]::NewGuid().ToString("N") + ".tmp")
 try {
     $ContinueConfigLines | Set-Content -LiteralPath $ContinueTemp -Encoding utf8
-    try {
-        # This overload of Move fails if the destination already exists.
-        [IO.File]::Move($ContinueTemp, $ContinueConfig)
-    } catch [IO.IOException] {
-        if (-not (Get-Item -LiteralPath $ContinueConfig -Force -ErrorAction SilentlyContinue)) { throw }
+    $LegacyConfig = Join-Path $ContinueDir "config.json"
+    $ExistingProfile = $false
+    foreach ($ProfilePath in @($ContinueConfig, $LegacyConfig)) {
+        $ProfileItem = Get-Item -LiteralPath $ProfilePath -Force -ErrorAction SilentlyContinue
+        if ($ProfileItem) {
+            if (-not (Test-Path -LiteralPath $ProfilePath -PathType Leaf)) {
+                Fail "Expected a Continue configuration file at $ProfilePath. Move the invalid path aside and retry."
+            }
+            $ExistingProfile = $true
+        }
+    }
+    if (-not $ExistingProfile) {
+        try {
+            [IO.File]::Move($ContinueTemp, $ContinueConfig)
+        } catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $ContinueConfig -PathType Leaf)) { throw }
+            $ExistingProfile = $true
+        }
+    }
+    if ($ExistingProfile) {
         $ContinueConfig = Join-Path $ContinueDir "offgriddev.config.yaml"
         $ExistingOutput = Get-Item -LiteralPath $ContinueConfig -Force -ErrorAction SilentlyContinue
         if ($ExistingOutput -and ($ExistingOutput.PSIsContainer -or ($ExistingOutput.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
             Fail "Cannot write generated Continue settings to $ContinueConfig."
         }
         Move-Item -LiteralPath $ContinueTemp -Destination $ContinueConfig -Force
-        Write-Host "Keeping existing Continue configuration. Copy the model entries you want from the generated file into your config.yaml."
+        Write-Host "Keeping existing Continue configuration. See the VS Code integration guide to opt in to the generated models."
     }
 } finally {
     if (Test-Path -LiteralPath $ContinueTemp) {
