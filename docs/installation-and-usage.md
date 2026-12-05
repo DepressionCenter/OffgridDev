@@ -89,11 +89,15 @@ There isn't one. `docker/docker-compose.yml` sets `WEBUI_AUTH=False`, so Open We
 sign-in screen and runs as a single implicit local user — matching this project's
 offline, single-developer-machine design.
 
-Note: This is only safe because port 3000 is published to `localhost` by default. If you
-ever change `docker-compose.yml` to expose that port on your network (or forward it
-through a tunnel), remove `WEBUI_AUTH=False` first — anyone who can reach the port would
-otherwise have unauthenticated access to your chats, uploaded files, and any model the
-container can pull.
+Keep this installation local. The Web UI on port 3000 uses a single local account.
+[Open WebUI's single-user setup](https://docs.openwebui.com/getting-started/quick-start/#single-user-mode-no-login)
+requires choosing authentication mode before initialization. Keep the Ollama API on port
+11434 bound to loopback as well. It accepts local requests without authentication.
+
+Both published ports bind to `127.0.0.1`. With Docker Engine versions earlier than
+28.0.0, hosts on the same layer-2 network may still reach ports published to localhost.
+Use Docker Engine 28.0.0 or later when relying on this boundary.
+See [Docker's port publishing guidance](https://docs.docker.com/engine/network/port-publishing/).
 
 ### Switching models
 The chat model selector (top of the page) lists whatever models are currently pulled into Ollama — by
